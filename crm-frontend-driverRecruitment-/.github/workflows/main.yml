@@ -1,0 +1,25 @@
+name: Deploy Frontend to Hostinger /crm
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'dist/**'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v3
+
+      - name: 🔐 Add SSH key
+        uses: webfactory/ssh-agent@v0.7.0
+        with:
+          ssh-private-key: ${{ secrets.HOSTINGER_SSH_KEY }}
+
+      - name: 🚀 Upload dist/ to Hostinger
+        run: |
+          rsync -avz -e "ssh -p 65002 -o StrictHostKeyChecking=no" dist/ u517327732@77.37.56.61:domains/driverecruitment.co.nz/public_html/crm/

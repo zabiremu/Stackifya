@@ -1,0 +1,40 @@
+name: 🚀 SSH Deploy to Hostinger
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    name: SSH Deploy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 📦 Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Add SSH Key
+        uses: webfactory/ssh-agent@v0.7.0
+        with:
+          ssh-private-key: ${{ secrets.HOSTINGER_SSH_KEY }}
+
+      - name: 🛠️ SSH into Hostinger and Deploy
+        run: |
+          ssh -o StrictHostKeyChecking=no -p ${{ secrets.HOSTINGER_PORT }} ${{ secrets.HOSTINGER_USER }}@${{ secrets.HOSTINGER_HOST }} << 'EOF'
+            cd ~/domains/driverecruitment.co.nz/public_html/v1/backend
+
+            echo "🔄 Pulling latest changes..."
+            git pull origin main
+
+            echo "📦 Installing Composer dependencies..."
+            /opt/alt/php82/usr/bin/php ~/composer82 install --no-dev --optimize-autoloader
+
+            echo "⚙️ Running Laravel setup..."
+            /opt/alt/php82/usr/bin/php artisan migrate --force
+            /opt/alt/php82/usr/bin/php artisan config:cache
+            /opt/alt/php82/usr/bin/php artisan route:cache
+            /opt/alt/php82/usr/bin/php artisan view:cache
+
+            echo "✅ Deploy complete!"
+          EOF

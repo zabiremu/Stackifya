@@ -1,0 +1,658 @@
+// src/pages/Profile-Form/CreateForm.tsx
+import { useEffect, useMemo, useState } from "react";
+import api from "../../api/apiService";
+
+import { useAppDispatch, useAppSelector } from "../../redux/hooks";
+import Badge from "../../components/ui/badge/Badge";
+import {
+  clearFormState,
+  createForm,
+  fetchForms,
+} from "../../redux/features/profile-form/slice";
+import { Modal } from "../../components/ui/modal";
+
+const FORM_SECTIONS = {
+  drive_profile: "Drive Profile",
+  builders_profile: "Builders Profile",
+  wheels_tracks_and_rollers_profile: "Wheels tracks and rollers Profile",
+  warehouse_profile: "Warehouse Profile",
+} as const;
+type SectionKey = keyof typeof FORM_SECTIONS;
+
+/** The “safe” shape we render in the table */
+type SavedFormCompat = {
+  id: number;
+  title: string;
+  description: string | null;
+  created_at: string;
+  sections: string[];
+  unique_link: string;
+};
+
+function parseList(input: string): string[] {
+  return input
+    .split(/[\s,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export default function CreateForm() {
+  const dispatch = useAppDispatch();
+  const { forms, status, error } = useAppSelector((f) => f.profileForm);
+
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+
+  // Delete state/handler
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const handleDelete = async (id: number) => {
+    const ok = window.confirm("Delete this form? This cannot be undone.");
+    if (!ok) return;
+
+    try {
+      setDeletingId(id);
+      // ⬇️ Adjust this path to match your backend route if needed
+      await api.delete(`/profile-form/${id}`);
+      await dispatch(fetchForms());
+    } catch (e) {
+      console.error("Failed to delete form:", e);
+      alert("Could not delete this form.");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  // Modal state
+  const [activeForm, setActiveForm] = useState<SavedFormCompat | null>(null);
+  const [emailOpen, setEmailOpen] = useState(false);
+  const [smsOpen, setSmsOpen] = useState(false);
+
+  // Email modal fields
+  const [emailTo, setEmailTo] = useState("");
+  const [emailSubject, setEmailSubject] = useState(
+    "Please complete your profile"
+  );
+  const [emailMsg, setEmailMsg] = useState("");
+  const [sendingEmail, setSendingEmail] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailSuccess, setEmailSuccess] = useState<string | null>(null);
+
+  // SMS modal fields
+  const [smsTo, setSmsTo] = useState("");
+  const [smsMsg, setSmsMsg] = useState("");
+  const [sendingSms, setSendingSms] = useState(false);
+  const [smsError, setSmsError] = useState<string | null>(null);
+  const [smsSuccess, setSmsSuccess] = useState<string | null>(null);
+
+  // Form state (create)
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [sections, setSections] = useState<Record<SectionKey, boolean>>(
+    Object.keys(FORM_SECTIONS).reduce((acc, key) => {
+      acc[key as SectionKey] = false;
+      return acc;
+    }, {} as Record<SectionKey, boolean>)
+  );
+
+  useEffect(() => {
+    dispatch(fetchForms());
+    return () => {
+      dispatch(clearFormState());
+    };
+  }, [dispatch]);
+
+  // Normalize whatever the store gives us
+  const normalizedForms: SavedFormCompat[] = useMemo(() => {
+    return (forms as any[]).map((f: any) => {
+      const sections = Array.isArray(f?.sections)
+        ? f.sections.map((s: any) => String(s))
+        : [];
+      return {
+        id: Number(f?.id),
+        title: String(f?.title ?? ""),
+        description: f?.description ?? null,
+        created_at: f?.created_at ?? new Date().toISOString(),
+        sections,
+        unique_link: f?.unique_link ?? f?.uniqueLink ?? "",
+      };
+    });
+  }, [forms]);
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!title.trim()) {
+      alert("Please enter a form title");
+      return;
+    }
+    const selectedSections = (Object.keys(sections) as SectionKey[]).filter(
+      (key) => sections[key]
+    );
+    try {
+      await dispatch(
+        createForm({
+          title,
+          description,
+          sections: selectedSections,
+        })
+      ).unwrap();
+
+      // Reset on success
+      setTitle("");
+      setDescription("");
+      setSections(
+        Object.keys(FORM_SECTIONS).reduce((acc, key) => {
+          acc[key as SectionKey] = false;
+          return acc;
+        }, {} as Record<SectionKey, boolean>)
+      );
+    } catch (err) {
+      console.error("Failed to save form:", err);
+    }
+  };
+
+  const handleSectionChange = (key: SectionKey) => {
+    setSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const openEmailModal = (f: SavedFormCompat) => {
+    setActiveForm(f);
+    const link = `${window.location.origin}/profile-submission?token=${f.unique_link}`;
+    setEmailTo("");
+    setEmailSubject("Please complete your profile");
+    setEmailMsg(`Hi,\n\nPlease complete your profile here: ${link}\n\nThanks!`);
+    setEmailError(null);
+    setEmailSuccess(null);
+    setEmailOpen(true);
+  };
+
+  const openSmsModal = (f: SavedFormCompat) => {
+    setActiveForm(f);
+    const link = `${window.location.origin}/profile-submission?token=${f.unique_link}`;
+    setSmsTo("");
+    setSmsMsg(`Please complete your profile: ${link}`);
+    setSmsError(null);
+    setSmsSuccess(null);
+    setSmsOpen(true);
+  };
+
+  const sendEmail = async () => {
+    if (!activeForm) return;
+    setSendingEmail(true);
+    setEmailError(null);
+    setEmailSuccess(null);
+    try {
+      const link = `${window.location.origin}/profile-submission?token=${activeForm.unique_link}`;
+      const emails = parseList(emailTo);
+      if (emails.length === 0) {
+        setEmailError("Please enter at least one email.");
+        setSendingEmail(false);
+        return;
+      }
+      await api.post(`/form/send-email-link`, {
+        link,
+        emails,
+        subject: emailSubject,
+        message: emailMsg,
+      });
+      setEmailSuccess("Email(s) sent successfully.");
+    } catch (e: any) {
+      setEmailError(
+        e?.response?.data?.message || "Failed to send email. Please try again."
+      );
+    } finally {
+      setSendingEmail(false);
+    }
+  };
+
+  const sendSms = async () => {
+    if (!activeForm) return;
+    setSendingSms(true);
+    setSmsError(null);
+    setSmsSuccess(null);
+    try {
+      const link = `${window.location.origin}/profile-submission?token=${activeForm.unique_link}`;
+      const numbers = parseList(smsTo);
+      if (numbers.length === 0) {
+        setSmsError("Please enter at least one phone number.");
+        setSendingSms(false);
+        return;
+      }
+      await api.post(`/form/send-sms-link`, {
+        link,
+        numbers,
+        message: smsMsg,
+      });
+      setSmsSuccess("SMS sent successfully.");
+    } catch (e: any) {
+      setSmsError(
+        e?.response?.data?.message || "Failed to send SMS. Please try again."
+      );
+    } finally {
+      setSendingSms(false);
+    }
+  };
+
+  return (
+    <div className="p-4 md:p-6">
+      <h1 className="text-xl font-semibold text-center mb-6">
+        Profile Generator
+      </h1>
+
+      {/* Create Form Card */}
+      <form
+        onSubmit={handleSubmit}
+        className="rounded-md border border-gray-200 bg-white p-4 md:p-6"
+      >
+        {/* Title */}
+        <div className="mb-4">
+          <label
+            htmlFor="formTitle"
+            className="block text-sm font-medium text-gray-700 mb-1"
+          >
+            Form Title:
+          </label>
+          <input
+            id="formTitle"
+            className="w-full rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Enter form title"
+            required
+          />
+        </div>
+
+        {/* Description */}
+        <div className="mb-6">
+          <label
+            htmlFor="formDescription"
+            className="block text-sm font-medium text-gray-700 mb-1"
+          >
+            Form Description:
+          </label>
+          <textarea
+            id="formDescription"
+            rows={4}
+            className="w-full rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Enter form description"
+          />
+        </div>
+
+        {/* Sections */}
+        <div className="mb-4">
+          <p className="text-sm font-semibold text-gray-700 mb-2">
+            Form Sections
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-y-2 gap-x-8">
+            {Object.entries(FORM_SECTIONS).map(([key, label]) => (
+              <label
+                key={key}
+                className="inline-flex items-center gap-2 text-sm text-gray-700"
+              >
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={sections[key as SectionKey]}
+                  onChange={() => handleSectionChange(key as SectionKey)}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+
+          <div className="mt-4">
+            <button
+              type="submit"
+              disabled={status === "loading"}
+              className="rounded bg-brand-500 px-4 py-2 text-white hover:bg-brand-500 disabled:opacity-60"
+            >
+              {status === "loading" ? "Saving…" : "Save Form"}
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Error */}
+      {error && (
+        <div className="mt-4 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
+
+      {/* Saved Forms Table */}
+      <div className="mt-8">
+        <h2 className="text-lg font-semibold text-center mb-4">Saved Forms</h2>
+
+        <div className="overflow-x-auto rounded border border-gray-200 bg-white">
+          <table className="min-w-[1000px] w-full text-left">
+            <thead>
+              <tr className="bg-brand-500 text-white text-xs uppercase">
+                <th className="px-4 py-3 w-16">ID</th>
+                <th className="px-4 py-3">Title</th>
+                <th className="px-4 py-3">Description</th>
+                <th className="px-4 py-3">Created At</th>
+                <th className="px-4 py-3 w-[400px]">Sections</th>
+                <th className="px-4 py-3">Link</th>
+                <th className="px-4 py-3">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {normalizedForms.map((form) => {
+                const link = `${window.location.origin}/profile-submission?token=${form.unique_link}`;
+                const isDeleting = deletingId === form.id;
+
+                return (
+                  <tr
+                    key={form.id}
+                    className="border-t border-gray-200 hover:bg-gray-50"
+                  >
+                    <td className="px-4 py-3">{form.id}</td>
+                    <td className="px-4 py-3">{form.title}</td>
+                    <td className="px-4 py-3">{form.description}</td>
+                    <td className="px-4 py-3">
+                      {new Date(form.created_at).toLocaleDateString()}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        {form.sections.map((id) => (
+                          <Badge key={id} size="sm">
+                            {(FORM_SECTIONS as Record<string, string>)[id] ??
+                              id}
+                          </Badge>
+                        ))}
+                      </div>
+                    </td>
+
+                    <td className="px-4 py-3">
+                      <div className="flex flex-col gap-3">
+                        {/* Copy Link */}
+                        <button
+                          onClick={() => {
+                            navigator.clipboard
+                              .writeText(link)
+                              .then(() => {
+                                setCopiedId(form.id);
+                                setTimeout(() => setCopiedId(null), 2000);
+                              })
+                              .catch(() => {
+                                const ta = document.createElement("textarea");
+                                ta.value = link;
+                                document.body.appendChild(ta);
+                                ta.select();
+                                document.execCommand("copy");
+                                document.body.removeChild(ta);
+                                setCopiedId(form.id);
+                                setTimeout(() => setCopiedId(null), 2000);
+                              });
+                          }}
+                          className="flex items-center gap-2 text-gray-600 hover:text-brand-600 text-sm"
+                          title="Copy submission link"
+                        >
+                          {copiedId === form.id ? (
+                            <>
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.5"
+                                className="w-5 h-5 shrink-0"
+                              >
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
+                                />
+                              </svg>
+                              <span className="whitespace-nowrap">Copied!</span>
+                            </>
+                          ) : (
+                            <>
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.5"
+                                className="w-5 h-5 shrink-0"
+                              >
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  d="M9 4.5h6m-7.5 3A1.5 1.5 0 0 1 9 6h6a1.5 1.5 0 0 1 1.5 1.5v.75h1.125A2.25 2.25 0 0 1 19.875 10.5v7.125A2.25 2.25 0 0 1 17.625 19.875H6.375A2.25 2.25 0 0 1 4.125 17.625V10.5A2.25 2.25 0 0 1 6.375 8.25H7.5V7.5Z"
+                                />
+                              </svg>
+                              <span className="whitespace-nowrap">
+                                Copy Link
+                              </span>
+                            </>
+                          )}
+                        </button>
+
+                        {/* Send Email */}
+                        <button
+                          onClick={() => openEmailModal(form)}
+                          className="flex items-center gap-2 text-gray-600 hover:text-brand-600 text-sm"
+                          title="Send link via Email"
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            className="w-5 h-5 shrink-0"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M21.75 7.5v9a2.25 2.25 0 0 1-2.25 2.25h-15A2.25 2.25 0 0 1 2.25 16.5v-9A2.25 2.25 0 0 1 4.5 5.25h15A2.25 2.25 0 0 1 21.75 7.5Z"
+                            />
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="m21 7.5-8.486 5.657a2.25 2.25 0 0 1-2.528 0L1.5 7.5"
+                            />
+                          </svg>
+                          <span className="whitespace-nowrap">Send Email</span>
+                        </button>
+
+                        {/* Send SMS */}
+                        <button
+                          onClick={() => openSmsModal(form)}
+                          className="flex items-center gap-2 text-gray-600 hover:text-brand-600 text-sm"
+                          title="Send link via SMS"
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            className="w-5 h-5 shrink-0"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M2.25 6.75c0-1.243 1.007-2.25 2.25-2.25h3A2.25 2.25 0 0 1 9.75 6.75v.75a2.25 2.25 0 0 1-2.25 2.25H6a11.25 11.25 0 0 0 9 9v-1.5a2.25 2.25 0 0 1 2.25-2.25h.75A2.25 2.25 0 0 1 21.75 18v3a2.25 2.25 0 0 1-2.25 2.25A17.25 17.25 0 0 1 2.25 6.75Z"
+                            />
+                          </svg>
+                          <span className="whitespace-nowrap">Send SMS</span>
+                        </button>
+                      </div>
+                    </td>
+
+                    <td className="px-4 py-3">
+                      <button
+                        onClick={() => handleDelete(form.id)}
+                        disabled={isDeleting}
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-full text-red-600 hover:text-white hover:bg-red-600 focus:outline-none focus:ring-2 focus:ring-red-500/40 disabled:opacity-60"
+                        title="Delete"
+                        aria-label="Delete form"
+                      >
+                        {isDeleting ? (
+                          <span className="inline-block size-4 animate-spin border-2 border-red-300 border-t-white rounded-full" />
+                        ) : (
+                          // Trash (outline)
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            className="w-5 h-5"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673A2.25 2.25 0 0 1 15.916 21H8.084a2.25 2.25 0 0 1-2.244-2.327L4.772 5.79m14.456 0a48.11 48.11 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.02-2.09 2.201V5.25m7.5 0a48.667 48.667 0 0 0-7.5 0"
+                            />
+                          </svg>
+                        )}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {normalizedForms.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="px-4 py-6 text-center text-gray-500"
+                  >
+                    No forms created yet
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* EMAIL MODAL */}
+      <Modal
+        isOpen={emailOpen}
+        onClose={() => setEmailOpen(false)}
+        className="max-w-lg"
+      >
+        <div className="p-6 bg-white rounded-lg">
+          <h3 className="text-lg font-semibold mb-4">Send Link via Email</h3>
+          <div className="space-y-3">
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                To (comma, space, or newline separated)
+              </label>
+              <textarea
+                className="w-full border rounded px-3 py-2"
+                rows={3}
+                value={emailTo}
+                onChange={(e) => setEmailTo(e.target.value)}
+                placeholder="jane@example.com, john@example.com"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Subject</label>
+              <input
+                className="w-full border rounded px-3 py-2"
+                value={emailSubject}
+                onChange={(e) => setEmailSubject(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Message</label>
+              <textarea
+                className="w-full border rounded px-3 py-2"
+                rows={5}
+                value={emailMsg}
+                onChange={(e) => setEmailMsg(e.target.value)}
+              />
+            </div>
+            {emailError && (
+              <div className="text-sm text-red-600">{emailError}</div>
+            )}
+            {emailSuccess && (
+              <div className="text-sm text-green-600">{emailSuccess}</div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setEmailOpen(false)}
+                className="px-4 py-2 rounded border"
+                disabled={sendingEmail}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={sendEmail}
+                disabled={sendingEmail}
+                className="px-4 py-2 rounded bg-blue-600 text-white hover:bg-blue-700 inline-flex items-center gap-2"
+              >
+                {sendingEmail && (
+                  <span className="inline-block size-4 animate-spin border-2 border-white/40 border-t-white rounded-full" />
+                )}
+                {sendingEmail ? "Sending…" : "Send Email"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      {/* SMS MODAL */}
+      <Modal
+        isOpen={smsOpen}
+        onClose={() => setSmsOpen(false)}
+        className="max-w-lg"
+      >
+        <div className="p-6 bg-white rounded-lg">
+          <h3 className="text-lg font-semibold mb-4">Send Link via SMS</h3>
+          <div className="space-y-3">
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                Numbers (comma, space, or newline separated)
+              </label>
+              <textarea
+                className="w-full border rounded px-3 py-2"
+                rows={3}
+                value={smsTo}
+                onChange={(e) => setSmsTo(e.target.value)}
+                placeholder="+6421..., 021..., 614..."
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Message</label>
+              <textarea
+                className="w-full border rounded px-3 py-2"
+                rows={5}
+                value={smsMsg}
+                onChange={(e) => setSmsMsg(e.target.value)}
+              />
+            </div>
+            {smsError && <div className="text-sm text-red-600">{smsError}</div>}
+            {smsSuccess && (
+              <div className="text-sm text-green-600">{smsSuccess}</div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setSmsOpen(false)}
+                className="px-4 py-2 rounded border"
+                disabled={sendingSms}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={sendSms}
+                disabled={sendingSms}
+                className="px-4 py-2 rounded bg-green-600 text-white hover:bg-green-700 inline-flex items-center gap-2"
+              >
+                {sendingSms && (
+                  <span className="inline-block size-4 animate-spin border-2 border-white/40 border-t-white rounded-full" />
+                )}
+                {sendingSms ? "Sending…" : "Send SMS"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}
